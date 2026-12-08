@@ -1,0 +1,27 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:secure_vault_test;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE
+    username: sa
+    password:
+    driver-class-name: org.h2.Driver
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    show-sql: false
+  flyway:
+    enabled: false
+
+app:
+  jwt:
+    secret: TestJwtSecretKeyThatIsAtLeast256BitsLongForHmacSha256Signing123456
+    access-expiration-ms: 900000
+    refresh-expiration-ms: 604800000
+  storage:
+    provider: local
+    local-dir: ./target/test-vault-storage
+  mail:
+    provider: log
+  webauthn:
+    rp-id: localhost
+    rp-name: Locksyra Test
+    rp-origins: http://localhost:5173
