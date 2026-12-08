@@ -10,6 +10,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import secure_vault.entity.Role;
 import secure_vault.entity.User;
 import secure_vault.exception.BadRequestException;
+import secure_vault.exception.StorageException;
 import secure_vault.exception.TooManyRequestsException;
 import secure_vault.repository.DocumentRepository;
 import secure_vault.repository.DocumentShareRepository;
@@ -22,8 +23,10 @@ import secure_vault.service.DocumentService;
 import secure_vault.storage.S3StorageService;
 import secure_vault.storage.StorageService;
 import secure_vault.util.TotpUtil;
+import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
 import tools.jackson.databind.ObjectMapper;
@@ -128,33 +131,52 @@ class ServiceUnitTest {
     }
 
     @Test
-    void s3StorageServiceUploadsWithAes256AndNoAclAndSupportsCustomEndpoint() {
-        S3StorageService configured = new S3StorageService(
-                "ap-south-1",
-                "locksyra-private",
+    void s3StorageServiceSupportsSupabaseCustomEndpointWithoutUnsupportedHeaders() {
+        S3StorageService supabaseS3 = new S3StorageService(
+                "ap-southeast-1",
+                "locksyra-documents",
                 "test-key",
                 "test-secret",
                 "https://demo.storage.supabase.co/storage/v1/s3",
                 true
         );
-        configured.init();
-        S3Client builtClient = (S3Client) ReflectionTestUtils.getField(configured, "s3Client");
+        supabaseS3.init();
+        S3Client builtClient = (S3Client) ReflectionTestUtils.getField(supabaseS3, "s3Client");
         assertThat(builtClient).isNotNull();
         assertThat(builtClient.serviceClientConfiguration().endpointOverride())
                 .hasValue(java.net.URI.create("https://demo.storage.supabase.co/storage/v1/s3"));
-        assertThat(configured.getProviderName()).isEqualTo("S3");
+        assertThat(supabaseS3.getProviderName()).isEqualTo("S3");
 
         S3Client mockS3 = mock(S3Client.class);
-        ReflectionTestUtils.setField(configured, "s3Client", mockS3);
+        ReflectionTestUtils.setField(supabaseS3, "s3Client", mockS3);
 
-        configured.store("users/1/doc.pdf", "%PDF-1.7".getBytes(StandardCharsets.US_ASCII), "application/pdf");
+        supabaseS3.store("users/1/doc.pdf", "%PDF-1.7".getBytes(StandardCharsets.US_ASCII), "application/pdf");
 
         ArgumentCaptor<PutObjectRequest> captor = ArgumentCaptor.forClass(PutObjectRequest.class);
         verify(mockS3).putObject(captor.capture(), any(RequestBody.class));
         PutObjectRequest req = captor.getValue();
-        assertThat(req.bucket()).isEqualTo("locksyra-private");
+        assertThat(req.bucket()).isEqualTo("locksyra-documents");
         assertThat(req.key()).isEqualTo("users/1/doc.pdf");
-        assertThat(req.serverSideEncryption()).isEqualTo(ServerSideEncryption.AES256);
+        assertThat(req.serverSideEncryption()).isNull();
         assertThat(req.acl()).isNull();
+    }
+
+    @Test
+    void s3StorageServiceSetsAes256ForNativeAwsAndReturns503WhenUnavailable() {
+        S3StorageService awsS3 = new S3StorageService("ap-southeast-1", "locksyra-documents", "", "", "", false);
+        S3Client mockS3 = mock(S3Client.class);
+        ReflectionTestUtils.setField(awsS3, "s3Client", mockS3);
+
+        awsS3.store("users/1/aws.pdf", "%PDF-1.7".getBytes(StandardCharsets.US_ASCII), "application/pdf");
+
+        ArgumentCaptor<PutObjectRequest> captor = ArgumentCaptor.forClass(PutObjectRequest.class);
+        verify(mockS3).putObject(captor.capture(), any(RequestBody.class));
+        assertThat(captor.getValue().serverSideEncryption()).isEqualTo(ServerSideEncryption.AES256);
+        assertThat(captor.getValue().acl()).isNull();
+
+        when(mockS3.getObject(any(GetObjectRequest.class))).thenThrow(SdkClientException.create("Connection refused"));
+        assertThatThrownBy(() -> awsS3.load("users/1/aws.pdf"))
+                .isInstanceOf(StorageException.class)
+                .satisfies(ex -> assertThat(((StorageException) ex).getStatus().value()).isEqualTo(503));
     }
 }

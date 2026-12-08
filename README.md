@@ -114,9 +114,9 @@ npm run test:e2e
 ## Production Deployment Checklist (₹0 / $0 Free Architecture)
 
 1. **Database (TiDB Cloud Starter — MySQL-Compatible)**: Automatic via **Flyway** ([V1__initial_schema.sql](file:///Users/barath/Downloads/secure-vault/src/main/resources/db/migration/V1__initial_schema.sql)) when running with `SPRING_PROFILES_ACTIVE=prod` (`hibernate.ddl-auto: validate`, `flyway.baseline-on-migrate: true`). Use SSL JDBC URL (`useSSL=true&enabledTLSProtocols=TLSv1.2,TLSv1.3`).
-2. **Private Storage (Supabase Storage S3-Compatible Private Bucket or AWS S3)**:
-   - Create a private bucket (public access disabled).
-   - Set `APP_STORAGE_PROVIDER=s3`, `AWS_REGION`, `AWS_S3_BUCKET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `APP_STORAGE_S3_ENDPOINT=https://<project-ref>.storage.supabase.co/storage/v1/s3`, and `APP_STORAGE_S3_PATH_STYLE=true`.
+2. **Private Storage (Supabase Storage S3-Compatible Private Bucket)**:
+   - Create a private bucket named `locksyra-documents` (Public access OFF).
+   - Set `APP_STORAGE_PROVIDER=s3`, `SUPABASE_S3_ENDPOINT`, `SUPABASE_S3_REGION`, `SUPABASE_S3_BUCKET=locksyra-documents`, `SUPABASE_S3_ACCESS_KEY_ID`, `SUPABASE_S3_SECRET_ACCESS_KEY`, and `APP_STORAGE_S3_PATH_STYLE=true`.
 3. **Email (Resend Free Tier)**:
    - Set `APP_MAIL_PROVIDER=resend`, `RESEND_API_KEY`, and `APP_MAIL_FROM=onboarding@resend.dev` (delivers to your own Resend email without a custom domain, or your verified domain for external users).
 4. **Backend Hosting (Render Free Web Service via Docker)**:
