@@ -67,6 +67,8 @@ app:
       bucket: ${AWS_S3_BUCKET:}
       access-key-id: ${AWS_ACCESS_KEY_ID:}
       secret-access-key: ${AWS_SECRET_ACCESS_KEY:}
+      endpoint: ${APP_STORAGE_S3_ENDPOINT:}
+      path-style-access: ${APP_STORAGE_S3_PATH_STYLE:false}
   mail:
     provider: ${APP_MAIL_PROVIDER:log}
     from: ${APP_MAIL_FROM:no-reply@locksyra.app}

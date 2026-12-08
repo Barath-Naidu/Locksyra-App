@@ -128,17 +128,31 @@ class ServiceUnitTest {
     }
 
     @Test
-    void s3StorageServiceUploadsWithAes256AndNoAcl() {
-        S3Client mockS3 = mock(S3Client.class);
-        S3StorageService s3Service = new S3StorageService("us-east-1", "locksyra-private-bucket", "", "");
-        ReflectionTestUtils.setField(s3Service, "s3Client", mockS3);
+    void s3StorageServiceUploadsWithAes256AndNoAclAndSupportsCustomEndpoint() {
+        S3StorageService configured = new S3StorageService(
+                "ap-south-1",
+                "locksyra-private",
+                "test-key",
+                "test-secret",
+                "https://demo.storage.supabase.co/storage/v1/s3",
+                true
+        );
+        configured.init();
+        S3Client builtClient = (S3Client) ReflectionTestUtils.getField(configured, "s3Client");
+        assertThat(builtClient).isNotNull();
+        assertThat(builtClient.serviceClientConfiguration().endpointOverride())
+                .hasValue(java.net.URI.create("https://demo.storage.supabase.co/storage/v1/s3"));
+        assertThat(configured.getProviderName()).isEqualTo("S3");
 
-        s3Service.store("users/1/doc.pdf", "%PDF-1.7".getBytes(StandardCharsets.US_ASCII), "application/pdf");
+        S3Client mockS3 = mock(S3Client.class);
+        ReflectionTestUtils.setField(configured, "s3Client", mockS3);
+
+        configured.store("users/1/doc.pdf", "%PDF-1.7".getBytes(StandardCharsets.US_ASCII), "application/pdf");
 
         ArgumentCaptor<PutObjectRequest> captor = ArgumentCaptor.forClass(PutObjectRequest.class);
         verify(mockS3).putObject(captor.capture(), any(RequestBody.class));
         PutObjectRequest req = captor.getValue();
-        assertThat(req.bucket()).isEqualTo("locksyra-private-bucket");
+        assertThat(req.bucket()).isEqualTo("locksyra-private");
         assertThat(req.key()).isEqualTo("users/1/doc.pdf");
         assertThat(req.serverSideEncryption()).isEqualTo(ServerSideEncryption.AES256);
         assertThat(req.acl()).isNull();

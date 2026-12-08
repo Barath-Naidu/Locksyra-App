@@ -1,4 +1,4 @@
-# Multi-stage production Dockerfile for Locksyra (Java 25 + Spring Boot)
+# Multi-stage production Dockerfile for Locksyra (Java 25 + Spring Boot, tuned for 512 MB RAM)
 FROM maven:3-eclipse-temurin-25 AS build
 WORKDIR /app
 COPY pom.xml .
@@ -14,4 +14,4 @@ RUN mkdir -p /app/vault-storage && chown -R locksyra:locksyra /app
 USER locksyra
 EXPOSE 8080
 ENV SPRING_PROFILES_ACTIVE=prod
-ENTRYPOINT ["java", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=75.0", "-jar", "app.jar"]
+ENTRYPOINT ["java", "-Xms64m", "-Xmx192m", "-XX:MaxMetaspaceSize=112m", "-XX:ReservedCodeCacheSize=48m", "-XX:MaxDirectMemorySize=32m", "-Xss256k", "-XX:+UseSerialGC", "-jar", "app.jar"]

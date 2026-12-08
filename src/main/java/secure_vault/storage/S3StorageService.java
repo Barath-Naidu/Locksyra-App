@@ -13,9 +13,11 @@ import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3ClientBuilder;
+import software.amazon.awssdk.services.s3.S3Configuration;
 import software.amazon.awssdk.services.s3.model.*;
 
 import java.io.InputStream;
+import java.net.URI;
 
 @Service
 @ConditionalOnProperty(name = "app.storage.provider", havingValue = "s3")
@@ -26,17 +28,23 @@ public class S3StorageService implements StorageService {
     private final String bucket;
     private final String accessKeyId;
     private final String secretAccessKey;
+    private final String endpoint;
+    private final boolean pathStyleAccess;
     private S3Client s3Client;
 
     public S3StorageService(
-            @Value("${app.storage.s3.region}") String region,
-            @Value("${app.storage.s3.bucket}") String bucket,
+            @Value("${app.storage.s3.region:us-east-1}") String region,
+            @Value("${app.storage.s3.bucket:}") String bucket,
             @Value("${app.storage.s3.access-key-id:}") String accessKeyId,
-            @Value("${app.storage.s3.secret-access-key:}") String secretAccessKey) {
+            @Value("${app.storage.s3.secret-access-key:}") String secretAccessKey,
+            @Value("${app.storage.s3.endpoint:}") String endpoint,
+            @Value("${app.storage.s3.path-style-access:false}") boolean pathStyleAccess) {
         this.region = region;
         this.bucket = bucket;
         this.accessKeyId = accessKeyId;
         this.secretAccessKey = secretAccessKey;
+        this.endpoint = endpoint;
+        this.pathStyleAccess = pathStyleAccess;
     }
 
     @PostConstruct
@@ -45,6 +53,14 @@ public class S3StorageService implements StorageService {
             throw new IllegalStateException("AWS_S3_BUCKET must be configured when app.storage.provider=s3");
         }
         S3ClientBuilder builder = S3Client.builder().region(Region.of(region));
+        if (endpoint != null && !endpoint.isBlank()) {
+            builder.endpointOverride(URI.create(endpoint.trim()));
+        }
+        if (pathStyleAccess || (endpoint != null && !endpoint.isBlank())) {
+            builder.serviceConfiguration(S3Configuration.builder()
+                    .pathStyleAccessEnabled(true)
+                    .build());
+        }
         if (accessKeyId != null && !accessKeyId.isBlank() && secretAccessKey != null && !secretAccessKey.isBlank()) {
             builder.credentialsProvider(StaticCredentialsProvider.create(
                     AwsBasicCredentials.create(accessKeyId, secretAccessKey)));
@@ -52,7 +68,8 @@ public class S3StorageService implements StorageService {
             builder.credentialsProvider(DefaultCredentialsProvider.builder().build());
         }
         this.s3Client = builder.build();
-        log.info("Initialized private AWS S3 storage for bucket '{}' in region '{}'", bucket, region);
+        log.info("Initialized private S3-compatible storage for bucket '{}' in region '{}' (customEndpoint={})",
+                bucket, region, endpoint != null && !endpoint.isBlank());
     }
 
     @Override
@@ -63,7 +80,7 @@ public class S3StorageService implements StorageService {
     @Override
     public void store(String storageKey, byte[] content, String contentType) {
         try {
-            // Rely on bucket-level Block Public Access and Bucket Owner Enforced (ACLs disabled)
+            // Rely on bucket-level Block Public Access / Private Bucket policy (no ACL header)
             PutObjectRequest request = PutObjectRequest.builder()
                     .bucket(bucket)
                     .key(storageKey)
