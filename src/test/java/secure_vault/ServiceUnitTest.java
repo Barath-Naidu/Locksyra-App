@@ -1,12 +1,24 @@
 package secure_vault;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestClient;
 import secure_vault.entity.Role;
 import secure_vault.entity.User;
 import secure_vault.exception.BadRequestException;
@@ -20,6 +32,7 @@ import secure_vault.security.JwtService;
 import secure_vault.security.RateLimitService;
 import secure_vault.service.ActivityLogService;
 import secure_vault.service.DocumentService;
+import secure_vault.service.EmailService;
 import secure_vault.storage.S3StorageService;
 import secure_vault.storage.StorageService;
 import secure_vault.util.TotpUtil;
@@ -34,6 +47,13 @@ import tools.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -178,5 +198,102 @@ class ServiceUnitTest {
         assertThatThrownBy(() -> awsS3.load("users/1/aws.pdf"))
                 .isInstanceOf(StorageException.class)
                 .satisfies(ex -> assertThat(((StorageException) ex).getStatus().value()).isEqualTo(503));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void emailServiceSendsVerificationAndResetEmailsViaResend() {
+        ObjectProvider<JavaMailSender> emptyMailSender = mock(ObjectProvider.class);
+        EmailService emailService = new EmailService(
+                "resend",
+                "onboarding@resend.dev",
+                "https://locksyra.vercel.app/",
+                "re_test_dummy_key",
+                emptyMailSender
+        );
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        ReflectionTestUtils.setField(emailService, "restClient", builder.build());
+
+        server.expect(requestTo("https://api.resend.com/emails"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer re_test_dummy_key"))
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.from").value("onboarding@resend.dev"))
+                .andExpect(jsonPath("$.to[0]").value("owner@example.com"))
+                .andExpect(jsonPath("$.subject").value("Verify your Locksyra email"))
+                .andExpect(jsonPath("$.html").value(org.hamcrest.Matchers.containsString(
+                        "https://locksyra.vercel.app/verify-email?token=verify-token-123")))
+                .andRespond(withSuccess("{\"id\":\"msg_1\"}", MediaType.APPLICATION_JSON));
+
+        server.expect(requestTo("https://api.resend.com/emails"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer re_test_dummy_key"))
+                .andExpect(jsonPath("$.from").value("onboarding@resend.dev"))
+                .andExpect(jsonPath("$.to[0]").value("owner@example.com"))
+                .andExpect(jsonPath("$.subject").value("Reset your Locksyra password"))
+                .andExpect(jsonPath("$.html").value(org.hamcrest.Matchers.containsString(
+                        "https://locksyra.vercel.app/reset-password?token=reset-token-456")))
+                .andRespond(withSuccess("{\"id\":\"msg_2\"}", MediaType.APPLICATION_JSON));
+
+        emailService.sendVerificationEmail("owner@example.com", "Owner User", "verify-token-123");
+        emailService.sendPasswordResetEmail("owner@example.com", "Owner User", "reset-token-456");
+        server.verify();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void emailServiceHandlesResendFailuresAndMissingKeyWithoutLeakingSecretsOrTokens() {
+        Logger logger = (Logger) LoggerFactory.getLogger(EmailService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            ObjectProvider<JavaMailSender> emptyMailSender = mock(ObjectProvider.class);
+            EmailService emailService = new EmailService(
+                    "resend",
+                    "onboarding@resend.dev",
+                    "https://locksyra.vercel.app",
+                    "re_test_secret_key",
+                    emptyMailSender
+            );
+            RestClient.Builder builder = RestClient.builder();
+            MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+            ReflectionTestUtils.setField(emailService, "restClient", builder.build());
+
+            server.expect(requestTo("https://api.resend.com/emails"))
+                    .andRespond(withStatus(HttpStatus.FORBIDDEN));
+            server.expect(requestTo("https://api.resend.com/emails"))
+                    .andRespond(withStatus(HttpStatus.SERVICE_UNAVAILABLE));
+
+            emailService.sendVerificationEmail("external@example.com", "External User", "secret-verify-token");
+            emailService.sendPasswordResetEmail("external@example.com", "External User", "secret-reset-token");
+            server.verify();
+
+            EmailService missingKeyService = new EmailService(
+                    "resend",
+                    "onboarding@resend.dev",
+                    "https://locksyra.vercel.app",
+                    "",
+                    emptyMailSender
+            );
+            missingKeyService.sendVerificationEmail("external@example.com", "External User", "secret-missing-key-token");
+
+            String allLogs = appender.list.stream()
+                    .map(ILoggingEvent::getFormattedMessage)
+                    .reduce("", (a, b) -> a + "\n" + b);
+
+            assertThat(allLogs)
+                    .contains("HTTP 403")
+                    .contains("HTTP 503")
+                    .contains("RESEND_API_KEY is missing")
+                    .doesNotContain("re_test_secret_key")
+                    .doesNotContain("secret-verify-token")
+                    .doesNotContain("secret-reset-token")
+                    .doesNotContain("secret-missing-key-token")
+                    .doesNotContain("[DEV MAIL]");
+        } finally {
+            logger.detachAppender(appender);
+        }
     }
 }

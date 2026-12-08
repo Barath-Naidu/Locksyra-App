@@ -5,11 +5,14 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -32,10 +35,15 @@ public class EmailService {
             ObjectProvider<JavaMailSender> mailSenderProvider) {
         this.provider = provider;
         this.fromAddress = fromAddress;
-        this.frontendUrl = frontendUrl;
+        this.frontendUrl = frontendUrl != null ? frontendUrl.replaceAll("/+$", "") : "http://localhost:5173";
         this.resendApiKey = resendApiKey;
         this.mailSenderProvider = mailSenderProvider;
-        this.restClient = RestClient.create();
+        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(Duration.ofSeconds(5));
+        requestFactory.setReadTimeout(Duration.ofSeconds(10));
+        this.restClient = RestClient.builder()
+                .requestFactory(requestFactory)
+                .build();
     }
 
     public void sendVerificationEmail(String toEmail, String fullName, String rawToken) {
@@ -65,47 +73,77 @@ public class EmailService {
     }
 
     private void dispatch(String toEmail, String subject, String html, String actionUrlForDevLog) {
-        if ("resend".equalsIgnoreCase(provider) && resendApiKey != null && !resendApiKey.isBlank()) {
-            try {
-                restClient.post()
-                        .uri("https://api.resend.com/emails")
-                        .header("Authorization", "Bearer " + resendApiKey)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .body(Map.of(
-                                "from", fromAddress,
-                                "to", List.of(toEmail),
-                                "subject", subject,
-                                "html", html
-                        ))
-                        .retrieve()
-                        .toBodilessEntity();
-                log.info("Dispatched '{}' email via Resend to {}", subject, maskEmail(toEmail));
-                return;
-            } catch (Exception e) {
-                log.error("Resend email delivery failed for {}: {}", maskEmail(toEmail), e.getMessage());
-            }
+        if ("resend".equalsIgnoreCase(provider)) {
+            dispatchViaResend(toEmail, subject, html);
+            return;
         }
 
         if ("smtp".equalsIgnoreCase(provider)) {
-            JavaMailSender sender = mailSenderProvider.getIfAvailable();
-            if (sender != null) {
-                try {
-                    MimeMessage message = sender.createMimeMessage();
-                    MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
-                    helper.setFrom(fromAddress);
-                    helper.setTo(toEmail);
-                    helper.setSubject(subject);
-                    helper.setText(html, true);
-                    sender.send(message);
-                    log.info("Dispatched '{}' email via SMTP to {}", subject, maskEmail(toEmail));
-                    return;
-                } catch (Exception e) {
-                    log.error("SMTP email delivery failed for {}: {}", maskEmail(toEmail), e.getMessage());
-                }
-            }
+            dispatchViaSmtp(toEmail, subject, html);
+            return;
         }
 
-        log.info("[DEV MAIL] To: {} | Subject: {} | Action URL: {}", maskEmail(toEmail), subject, actionUrlForDevLog);
+        if ("log".equalsIgnoreCase(provider)) {
+            log.info("[DEV MAIL] To: {} | Subject: {} | Action URL: {}", maskEmail(toEmail), subject, actionUrlForDevLog);
+            return;
+        }
+
+        log.warn("Unsupported mail provider '{}'; skipping '{}' email to {}", provider, subject, maskEmail(toEmail));
+    }
+
+    private void dispatchViaResend(String toEmail, String subject, String html) {
+        if (resendApiKey == null || resendApiKey.isBlank()) {
+            log.warn("Resend mail provider is enabled, but RESEND_API_KEY is missing; skipping '{}' email to {}",
+                    subject, maskEmail(toEmail));
+            return;
+        }
+
+        try {
+            restClient.post()
+                    .uri("https://api.resend.com/emails")
+                    .header("Authorization", "Bearer " + resendApiKey)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of(
+                            "from", fromAddress,
+                            "to", List.of(toEmail),
+                            "subject", subject,
+                            "html", html
+                    ))
+                    .retrieve()
+                    .toBodilessEntity();
+            log.info("Dispatched '{}' email via Resend to {}", subject, maskEmail(toEmail));
+        } catch (RestClientResponseException e) {
+            if (e.getStatusCode().value() == 403) {
+                log.warn("Resend rejected '{}' email to {} with HTTP 403 (sandbox sender '{}' can only deliver to the Resend account owner's email until a custom domain is verified).",
+                        subject, maskEmail(toEmail), fromAddress);
+            } else {
+                log.error("Resend email delivery failed for {} with HTTP {}: {}",
+                        maskEmail(toEmail), e.getStatusCode().value(), e.getStatusText());
+            }
+        } catch (Exception e) {
+            log.error("Resend email delivery unavailable for {}: {}", maskEmail(toEmail), e.getMessage());
+        }
+    }
+
+    private void dispatchViaSmtp(String toEmail, String subject, String html) {
+        JavaMailSender sender = mailSenderProvider.getIfAvailable();
+        if (sender == null) {
+            log.warn("SMTP mail provider is enabled, but JavaMailSender is unavailable; skipping '{}' email to {}",
+                    subject, maskEmail(toEmail));
+            return;
+        }
+        try {
+            MimeMessage message = sender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
+            helper.setFrom(fromAddress);
+            helper.setTo(toEmail);
+            helper.setSubject(subject);
+            helper.setText(html, true);
+            sender.send(message);
+            log.info("Dispatched '{}' email via SMTP to {}", subject, maskEmail(toEmail));
+        } catch (Exception e) {
+            log.error("SMTP email delivery failed for {}: {}", maskEmail(toEmail), e.getMessage());
+        }
     }
 
     private static String maskEmail(String email) {
