@@ -63,6 +63,14 @@ class VaultIntegrationTest {
     }
 
     @Test
+    void healthEndpointReturnsUpWithoutAuthentication() throws Exception {
+        mockMvc.perform(get("/api/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"))
+                .andExpect(jsonPath("$.service").value("locksyra"));
+    }
+
+    @Test
     void unauthorizedRequestsAreRejectedWith401() throws Exception {
         mockMvc.perform(get("/api/dashboard"))
                 .andExpect(status().isUnauthorized());

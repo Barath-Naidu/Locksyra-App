@@ -19,6 +19,8 @@ spring:
     connect-retries: 5
 
 server:
+  address: 0.0.0.0
+  port: ${PORT:10000}
   forward-headers-strategy: framework
   error:
     include-message: never
@@ -28,3 +30,8 @@ logging:
   level:
     root: INFO
     secure_vault: INFO
+    org.hibernate.orm.connections: WARN
+    org.hibernate.engine.jdbc: WARN
+    org.hibernate.SQL: WARN
+    org.hibernate.orm.jdbc.bind: WARN
+    com.zaxxer.hikari: WARN

@@ -12,6 +12,6 @@ RUN addgroup -S locksyra && adduser -S locksyra -G locksyra
 COPY --from=build /app/target/*.jar app.jar
 RUN mkdir -p /app/vault-storage && chown -R locksyra:locksyra /app
 USER locksyra
-EXPOSE 8080
+EXPOSE 10000
 ENV SPRING_PROFILES_ACTIVE=prod
-ENTRYPOINT ["java", "-Xms64m", "-Xmx192m", "-XX:MaxMetaspaceSize=112m", "-XX:ReservedCodeCacheSize=48m", "-XX:MaxDirectMemorySize=32m", "-Xss256k", "-XX:+UseSerialGC", "-jar", "app.jar"]
+ENTRYPOINT ["java", "-Xms64m", "-Xmx192m", "-XX:MaxMetaspaceSize=112m", "-XX:ReservedCodeCacheSize=48m", "-XX:MaxDirectMemorySize=32m", "-Xss256k", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-Djava.net.preferIPv4Stack=true", "-jar", "app.jar"]
