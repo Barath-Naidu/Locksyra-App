@@ -36,11 +36,19 @@ import secure_vault.service.EmailService;
 import secure_vault.storage.S3StorageService;
 import secure_vault.storage.StorageService;
 import secure_vault.util.TotpUtil;
+import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
+import software.amazon.awssdk.core.checksums.RequestChecksumCalculation;
+import software.amazon.awssdk.core.checksums.ResponseChecksumValidation;
+import software.amazon.awssdk.core.client.config.SdkClientConfiguration;
+import software.amazon.awssdk.core.client.config.SdkClientOption;
 import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.S3Configuration;
+import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
 import tools.jackson.databind.ObjectMapper;
 
@@ -165,20 +173,109 @@ class ServiceUnitTest {
         assertThat(builtClient).isNotNull();
         assertThat(builtClient.serviceClientConfiguration().endpointOverride())
                 .hasValue(java.net.URI.create("https://demo.storage.supabase.co/storage/v1/s3"));
+        SdkClientConfiguration clientConfig = (SdkClientConfiguration) ReflectionTestUtils.getField(builtClient, "clientConfiguration");
+        assertThat(clientConfig).isNotNull();
+        assertThat(clientConfig.option(SdkClientOption.REQUEST_CHECKSUM_CALCULATION))
+                .isEqualTo(RequestChecksumCalculation.WHEN_REQUIRED);
+        assertThat(clientConfig.option(SdkClientOption.RESPONSE_CHECKSUM_VALIDATION))
+                .isEqualTo(ResponseChecksumValidation.WHEN_REQUIRED);
+        S3Configuration s3Config = (S3Configuration) clientConfig.option(SdkClientOption.SERVICE_CONFIGURATION);
+        assertThat(s3Config).isNotNull();
+        assertThat(s3Config.pathStyleAccessEnabled()).isTrue();
+        assertThat(s3Config.chunkedEncodingEnabled()).isFalse();
         assertThat(supabaseS3.getProviderName()).isEqualTo("S3");
 
         S3Client mockS3 = mock(S3Client.class);
         ReflectionTestUtils.setField(supabaseS3, "s3Client", mockS3);
 
-        supabaseS3.store("users/1/doc.pdf", "%PDF-1.7".getBytes(StandardCharsets.US_ASCII), "application/pdf");
+        byte[] pdfBytes = "%PDF-1.7".getBytes(StandardCharsets.US_ASCII);
+        supabaseS3.store("users/1/doc.pdf", pdfBytes, "application/pdf");
 
         ArgumentCaptor<PutObjectRequest> captor = ArgumentCaptor.forClass(PutObjectRequest.class);
         verify(mockS3).putObject(captor.capture(), any(RequestBody.class));
         PutObjectRequest req = captor.getValue();
         assertThat(req.bucket()).isEqualTo("locksyra-documents");
         assertThat(req.key()).isEqualTo("users/1/doc.pdf");
+        assertThat(req.contentType()).isEqualTo("application/pdf");
+        assertThat(req.contentLength()).isEqualTo((long) pdfBytes.length);
         assertThat(req.serverSideEncryption()).isNull();
         assertThat(req.acl()).isNull();
+    }
+
+    @Test
+    void s3StorageServiceLogsAwsErrorSafelyWithoutSecretsAndMapsStatusCodes() {
+        Logger logger = (Logger) LoggerFactory.getLogger(S3StorageService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            S3StorageService supabaseS3 = new S3StorageService(
+                    "ap-southeast-1",
+                    "locksyra-documents",
+                    "secret-access-key-id-value",
+                    "secret-access-key-value",
+                    "https://demo.storage.supabase.co/storage/v1/s3",
+                    true
+            );
+            S3Client mockS3 = mock(S3Client.class);
+            ReflectionTestUtils.setField(supabaseS3, "s3Client", mockS3);
+
+            S3Exception badRequest = (S3Exception) S3Exception.builder()
+                    .statusCode(400)
+                    .requestId("req-400")
+                    .awsErrorDetails(AwsErrorDetails.builder()
+                            .errorCode("InvalidRequest")
+                            .errorMessage("Unsupported header\nx-amz-sdk-checksum-algorithm")
+                            .build())
+                    .build();
+            when(mockS3.putObject(any(PutObjectRequest.class), any(RequestBody.class))).thenThrow(badRequest);
+
+            assertThatThrownBy(() -> supabaseS3.store("users/1/doc.pdf", "%PDF".getBytes(StandardCharsets.US_ASCII), "application/pdf"))
+                    .isInstanceOf(StorageException.class)
+                    .satisfies(ex -> {
+                        StorageException se = (StorageException) ex;
+                        assertThat(se.getStatus().value()).isEqualTo(500);
+                        assertThat(se.getCode()).isEqualTo("STORAGE_UNAVAILABLE");
+                    });
+
+            S3Exception upstreamDown = (S3Exception) S3Exception.builder()
+                    .statusCode(503)
+                    .requestId("req-503")
+                    .awsErrorDetails(AwsErrorDetails.builder()
+                            .errorCode("SlowDown")
+                            .errorMessage("Reduce your request rate")
+                            .build())
+                    .build();
+            when(mockS3.getObject(any(GetObjectRequest.class))).thenThrow(upstreamDown);
+
+            assertThatThrownBy(() -> supabaseS3.load("users/1/doc.pdf"))
+                    .isInstanceOf(StorageException.class)
+                    .satisfies(ex -> assertThat(((StorageException) ex).getStatus().value()).isEqualTo(503));
+
+            S3Exception deleteDenied = (S3Exception) S3Exception.builder()
+                    .statusCode(403)
+                    .requestId("req-403")
+                    .awsErrorDetails(AwsErrorDetails.builder()
+                            .errorCode("AccessDenied")
+                            .errorMessage("Access Denied")
+                            .build())
+                    .build();
+            when(mockS3.deleteObject(any(DeleteObjectRequest.class))).thenThrow(deleteDenied);
+            supabaseS3.delete("users/1/doc.pdf");
+
+            String logs = appender.list.stream()
+                    .map(ILoggingEvent::getFormattedMessage)
+                    .reduce("", (a, b) -> a + "\n" + b);
+
+            assertThat(logs)
+                    .contains("S3 upload error for key users/1/doc.pdf (status=400, code=InvalidRequest, requestId=req-400): Unsupported header x-amz-sdk-checksum-algorithm")
+                    .contains("S3 download error for key users/1/doc.pdf (status=503, code=SlowDown, requestId=req-503)")
+                    .contains("S3 delete error for key users/1/doc.pdf (status=403, code=AccessDenied, requestId=req-403)")
+                    .doesNotContain("secret-access-key-id-value")
+                    .doesNotContain("secret-access-key-value");
+        } finally {
+            logger.detachAppender(appender);
+        }
     }
 
     @Test
@@ -187,11 +284,13 @@ class ServiceUnitTest {
         S3Client mockS3 = mock(S3Client.class);
         ReflectionTestUtils.setField(awsS3, "s3Client", mockS3);
 
-        awsS3.store("users/1/aws.pdf", "%PDF-1.7".getBytes(StandardCharsets.US_ASCII), "application/pdf");
+        byte[] payload = "%PDF-1.7".getBytes(StandardCharsets.US_ASCII);
+        awsS3.store("users/1/aws.pdf", payload, "application/pdf");
 
         ArgumentCaptor<PutObjectRequest> captor = ArgumentCaptor.forClass(PutObjectRequest.class);
         verify(mockS3).putObject(captor.capture(), any(RequestBody.class));
         assertThat(captor.getValue().serverSideEncryption()).isEqualTo(ServerSideEncryption.AES256);
+        assertThat(captor.getValue().contentLength()).isEqualTo((long) payload.length);
         assertThat(captor.getValue().acl()).isNull();
 
         when(mockS3.getObject(any(GetObjectRequest.class))).thenThrow(SdkClientException.create("Connection refused"));

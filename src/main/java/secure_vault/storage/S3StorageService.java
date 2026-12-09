@@ -10,6 +10,9 @@ import secure_vault.exception.StorageException;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
+import software.amazon.awssdk.core.checksums.RequestChecksumCalculation;
+import software.amazon.awssdk.core.checksums.ResponseChecksumValidation;
 import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
@@ -62,11 +65,17 @@ public class S3StorageService implements StorageService {
             } catch (IllegalArgumentException e) {
                 throw new IllegalStateException("Invalid SUPABASE_S3_ENDPOINT URI format.");
             }
+            // Supabase Storage and many S3-compatible gateways reject AWS SDK >= 2.30 default checksum headers / aws-chunked encoding.
+            builder.requestChecksumCalculation(RequestChecksumCalculation.WHEN_REQUIRED);
+            builder.responseChecksumValidation(ResponseChecksumValidation.WHEN_REQUIRED);
         }
         if (pathStyleAccess || hasCustomEndpoint) {
-            builder.serviceConfiguration(S3Configuration.builder()
-                    .pathStyleAccessEnabled(true)
-                    .build());
+            S3Configuration.Builder s3ConfigBuilder = S3Configuration.builder()
+                    .pathStyleAccessEnabled(true);
+            if (hasCustomEndpoint) {
+                s3ConfigBuilder.chunkedEncodingEnabled(false);
+            }
+            builder.serviceConfiguration(s3ConfigBuilder.build());
         }
         if (accessKeyId != null && !accessKeyId.isBlank() && secretAccessKey != null && !secretAccessKey.isBlank()) {
             builder.credentialsProvider(StaticCredentialsProvider.create(
@@ -93,7 +102,8 @@ public class S3StorageService implements StorageService {
             PutObjectRequest.Builder reqBuilder = PutObjectRequest.builder()
                     .bucket(bucket)
                     .key(storageKey)
-                    .contentType(contentType);
+                    .contentType(contentType)
+                    .contentLength((long) content.length);
             if (!hasCustomEndpoint()) {
                 reqBuilder.serverSideEncryption(ServerSideEncryption.AES256);
             }
@@ -103,7 +113,7 @@ public class S3StorageService implements StorageService {
             throw new StorageException(HttpStatus.SERVICE_UNAVAILABLE,
                     "Document storage service is temporarily unavailable. Please try again shortly.");
         } catch (S3Exception e) {
-            log.error("S3 upload error (status {}) for key {}", e.statusCode(), storageKey);
+            logS3Exception("upload", storageKey, e);
             HttpStatus status = e.statusCode() >= 500 ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.INTERNAL_SERVER_ERROR;
             throw new StorageException(status, "Failed to upload document to secure storage.");
         } catch (Exception e) {
@@ -127,7 +137,7 @@ public class S3StorageService implements StorageService {
             throw new StorageException(HttpStatus.SERVICE_UNAVAILABLE,
                     "Document storage service is temporarily unavailable. Please try again shortly.");
         } catch (S3Exception e) {
-            log.error("S3 download error (status {}) for key {}", e.statusCode(), storageKey);
+            logS3Exception("download", storageKey, e);
             if (e.statusCode() == 404) {
                 throw new StorageException("Document object not found in secure storage.");
             }
@@ -147,9 +157,29 @@ public class S3StorageService implements StorageService {
                     .key(storageKey)
                     .build();
             s3Client.deleteObject(request);
+        } catch (S3Exception e) {
+            logS3Exception("delete", storageKey, e);
         } catch (Exception e) {
             log.warn("S3 delete warning for key {}: {}", storageKey, e.getClass().getSimpleName());
         }
+    }
+
+    private void logS3Exception(String operation, String storageKey, S3Exception e) {
+        AwsErrorDetails details = e.awsErrorDetails();
+        String errorCode = details != null && details.errorCode() != null ? details.errorCode() : "UNKNOWN";
+        String rawMessage = details != null && details.errorMessage() != null ? details.errorMessage() : e.getMessage();
+        String safeMessage = sanitizeErrorMessage(rawMessage);
+        String requestId = e.requestId() != null ? e.requestId() : "none";
+        log.error("S3 {} error for key {} (status={}, code={}, requestId={}): {}",
+                operation, storageKey, e.statusCode(), errorCode, requestId, safeMessage);
+    }
+
+    private static String sanitizeErrorMessage(String message) {
+        if (message == null || message.isBlank()) {
+            return "none";
+        }
+        String cleaned = message.replaceAll("[\\r\\n\\t]+", " ").trim();
+        return cleaned.length() <= 300 ? cleaned : cleaned.substring(0, 300) + "...";
     }
 
     private boolean hasCustomEndpoint() {
