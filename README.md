@@ -1,19 +1,30 @@
 # 🔐 LOCKSYRA
 
-\<p align="center">
-&#x20; \<img src="[https://img.shields.io/badge/LOCKSYRA-Secure%20Document%20Vault-8B5CF6?style=for-the-badge&labelColor=0B1120](https://img.shields.io/badge/LOCKSYRA-Secure%20Document%20Vault-8B5CF6?style=for-the-badge\&labelColor=0B1120)" alt="Locksyra"/>
-\</p>
+<p align="center">
+  <img src="https://img.shields.io/badge/LOCKSYRA-Secure%20Document%20Vault-8B5CF6?style=for-the-badge&labelColor=0B1120" alt="Locksyra"/>
+</p>
 
-\<h3 align="center">Your Documents. Your Control. Your Security.\</h3>
+<h3 align="center">Your Documents. Your Control. Your Security.</h3>
 
-\<p align="center">
-&#x20; A full-stack document management and secure sharing platform built to protect, organize, and manage digital documents.
-\</p>
+<p align="center">
+  A full-stack document management and secure sharing platform built to protect, organize, and manage digital documents.
+</p>
 
-\<p align="center">   \<a href="[https://locksyra.vercel.app](https://locksyra.vercel.app)">\<strong>Live Application ↗\</strong>\</a> \&nbsp;·\&nbsp;   \<a href="[https://github.com/Barath-Naidu/locksyra](https://github.com/Barath-Naidu/locksyra)">\<strong>Source Code ↗\</strong>\</a> \</p>
+<p align="center">
+  <a href="https://locksyra.vercel.app"><strong>Live Application ↗</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/Barath-Naidu/locksyra"><strong>Source Code ↗</strong></a>
+</p>
 
-\<p align="center">   \<img src="[https://img.shields.io/badge/Java-25-ED8B00?style=flat-square&logo=openjdk&logoColor=white](https://img.shields.io/badge/Java-25-ED8B00?style=flat-square\&logo=openjdk\&logoColor=white)"/>   \<img src="[https://img.shields.io/badge/Spring%20Boot-4.x-6DB33F?style=flat-square&logo=springboot&logoColor=white](https://img.shields.io/badge/Spring%20Boot-4.x-6DB33F?style=flat-square\&logo=springboot\&logoColor=white)"/>   \<img src="[https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black](https://img.shields.io/badge/React-19-61DAFB?style=flat-square\&logo=react\&logoColor=black)"/>   \<img src="[https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square\&logo=typescript\&logoColor=white)"/>   \<img src="[https://img.shields.io/badge/MySQL-Compatible-4479A1?style=flat-square&logo=mysql&logoColor=white](https://img.shields.io/badge/MySQL-Compatible-4479A1?style=flat-square\&logo=mysql\&logoColor=white)"/>   \<img src="[https://img.shields.io/badge/License-Private-lightgrey?style=flat-square](https://img.shields.io/badge/License-Private-lightgrey?style=flat-square)"/> \</p>
+<p align="center">
+  <img src="https://img.shields.io/badge/Java-25-ED8B00?style=flat-square&logo=openjdk&logoColor=white"/>
+  <img src="https://img.shields.io/badge/Spring%20Boot-4.x-6DB33F?style=flat-square&logo=springboot&logoColor=white"/>
+  <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black"/>
+  <img src="https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white"/>
+  <img src="https://img.shields.io/badge/MySQL-Compatible-4479A1?style=flat-square&logo=mysql&logoColor=white"/>
+</p>
 
+---
 ---
 
 ## ◈ Overview
