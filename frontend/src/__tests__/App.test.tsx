@@ -7,7 +7,9 @@ import { LandingPage } from '@/pages/LandingPage';
 import { LoginPage } from '@/pages/LoginPage';
 import { RegisterPage } from '@/pages/RegisterPage';
 import { NotFoundPage } from '@/pages/NotFoundPage';
+import { SecuritySettingsPage } from '@/pages/SecuritySettingsPage';
 import { ProtectedRoute } from '@/components/ProtectedRoute';
+import { apiClient, setAuthTokens } from '@/api/client';
 import { formatBytes } from '@/lib/utils';
 
 describe('Utility formatting', () => {
@@ -111,5 +113,113 @@ describe('Locksyra Public & Auth Pages', () => {
       </MemoryRouter>
     );
     expect(screen.getByText(/404 — Page Not Found/i)).toBeInTheDocument();
+  });
+
+  it('requires current password and TOTP code when disabling 2FA in SecuritySettingsPage', async () => {
+    setAuthTokens('access-token-test', 'refresh-token-test');
+    vi.spyOn(apiClient, 'get').mockImplementation((url: string) => {
+      if (url === '/users/me') {
+        return Promise.resolve({
+          data: {
+            id: 1,
+            email: 'user@locksyra.app',
+            fullName: 'Vault User',
+            avatarUrl: null,
+            role: 'USER',
+            emailVerified: true,
+            twoFactorEnabled: true,
+            hasPassword: true,
+            oauthProvider: null,
+            storageQuotaBytes: 1024,
+            storageUsedBytes: 0,
+            createdAt: new Date().toISOString(),
+          },
+        });
+      }
+      return Promise.resolve({ data: [] });
+    });
+    const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValue({ data: { twoFactorEnabled: false } });
+
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <AuthProvider>
+            <SecuritySettingsPage />
+          </AuthProvider>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+
+    const codeInput = await screen.findByLabelText(/6-Digit Code/i);
+    const passwordInput = document.getElementById('disable-2fa-password') as HTMLInputElement;
+    expect(passwordInput).toBeTruthy();
+    fireEvent.change(passwordInput, { target: { value: 'VaultPass123' } });
+    fireEvent.change(codeInput, { target: { value: '654321' } });
+    fireEvent.click(screen.getByRole('button', { name: /Disable 2FA/i }));
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith('/users/me/2fa/disable', {
+        currentPassword: 'VaultPass123',
+        code: '654321',
+      });
+    });
+  });
+
+  it('calls backend cancel endpoint when cancelling pending 2FA setup in SecuritySettingsPage', async () => {
+    setAuthTokens('access-token-test', 'refresh-token-test');
+    vi.spyOn(apiClient, 'get').mockImplementation((url: string) => {
+      if (url === '/users/me') {
+        return Promise.resolve({
+          data: {
+            id: 1,
+            email: 'user@locksyra.app',
+            fullName: 'Vault User',
+            avatarUrl: null,
+            role: 'USER',
+            emailVerified: true,
+            twoFactorEnabled: false,
+            hasPassword: true,
+            oauthProvider: null,
+            storageQuotaBytes: 1024,
+            storageUsedBytes: 0,
+            createdAt: new Date().toISOString(),
+          },
+        });
+      }
+      return Promise.resolve({ data: [] });
+    });
+
+    const postSpy = vi.spyOn(apiClient, 'post').mockImplementation((url: string) => {
+      if (url === '/users/me/2fa/setup') {
+        return Promise.resolve({
+          data: {
+            secret: 'JBSWY3DPEHPK3PXP',
+            otpAuthUri: 'otpauth://totp/Locksyra:user@locksyra.app?secret=JBSWY3DPEHPK3PXP&issuer=Locksyra',
+          },
+        });
+      }
+      return Promise.resolve({ data: { message: 'Pending two-factor setup cancelled.' } });
+    });
+
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <AuthProvider>
+            <SecuritySettingsPage />
+          </AuthProvider>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+
+    const startButton = await screen.findByRole('button', { name: /Set Up 2FA/i });
+    fireEvent.click(startButton);
+
+    const cancelButton = await screen.findByRole('button', { name: /^Cancel$/i });
+    fireEvent.click(cancelButton);
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith('/users/me/2fa/cancel');
+      expect(screen.getByRole('button', { name: /Set Up 2FA/i })).toBeInTheDocument();
+    });
   });
 });

@@ -44,8 +44,9 @@ public class UserController {
     }
 
     @PostMapping("/me/2fa/setup")
-    public ResponseEntity<AuthDtos.TwoFactorSetupResponse> setupTwoFactor() {
-        return ResponseEntity.ok(userService.setupTwoFactor(SecurityUtil.getCurrentUserId()));
+    public ResponseEntity<AuthDtos.TwoFactorSetupResponse> setupTwoFactor(
+            @Valid @RequestBody(required = false) AuthDtos.TwoFactorSetupRequest request) {
+        return ResponseEntity.ok(userService.setupTwoFactor(SecurityUtil.getCurrentUserId(), request));
     }
 
     @PostMapping("/me/2fa/enable")
@@ -55,9 +56,15 @@ public class UserController {
         return ResponseEntity.ok(userService.enableTwoFactor(SecurityUtil.getCurrentUserId(), request, httpReq));
     }
 
+    @PostMapping("/me/2fa/cancel")
+    public ResponseEntity<AuthDtos.MessageResponse> cancelTwoFactorSetup() {
+        userService.cancelTwoFactorSetup(SecurityUtil.getCurrentUserId());
+        return ResponseEntity.ok(new AuthDtos.MessageResponse("Pending two-factor setup cancelled."));
+    }
+
     @PostMapping("/me/2fa/disable")
     public ResponseEntity<AuthDtos.UserProfileResponse> disableTwoFactor(
-            @Valid @RequestBody AuthDtos.TwoFactorCodeRequest request,
+            @Valid @RequestBody AuthDtos.TwoFactorDisableRequest request,
             HttpServletRequest httpReq) {
         return ResponseEntity.ok(userService.disableTwoFactor(SecurityUtil.getCurrentUserId(), request, httpReq));
     }

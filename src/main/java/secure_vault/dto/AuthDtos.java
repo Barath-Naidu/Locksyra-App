@@ -77,7 +77,22 @@ public final class AuthDtos {
             String code
     ) {}
 
+    public record TwoFactorSetupRequest(
+            String currentPassword,
+
+            @Pattern(regexp = "\\d{6}", message = "Current code must be 6 digits")
+            String currentCode
+    ) {}
+
     public record TwoFactorCodeRequest(
+            @NotBlank(message = "Verification code is required")
+            @Pattern(regexp = "\\d{6}", message = "Code must be 6 digits")
+            String code
+    ) {}
+
+    public record TwoFactorDisableRequest(
+            String currentPassword,
+
             @NotBlank(message = "Verification code is required")
             @Pattern(regexp = "\\d{6}", message = "Code must be 6 digits")
             String code

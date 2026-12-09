@@ -49,6 +49,12 @@ public class User {
     @Column(name = "two_factor_secret", length = 128)
     private String twoFactorSecret;
 
+    @Column(name = "two_factor_pending_secret", length = 128)
+    private String twoFactorPendingSecret;
+
+    @Column(name = "two_factor_pending_expires_at")
+    private Instant twoFactorPendingExpiresAt;
+
     @Column(name = "oauth_provider", length = 40)
     private String oauthProvider;
 

@@ -44,6 +44,7 @@ export const SecuritySettingsPage: React.FC = () => {
   // 2FA TOTP
   const [totpSetup, setTotpSetup] = useState<{ secret: string; otpAuthUri: string } | null>(null);
   const [totpCode, setTotpCode] = useState('');
+  const [disablePassword, setDisablePassword] = useState('');
   const [disableCode, setDisableCode] = useState('');
   const [totpBusy, setTotpBusy] = useState(false);
 
@@ -125,16 +126,33 @@ export const SecuritySettingsPage: React.FC = () => {
     }
   };
 
+  const handleCancel2FASetup = async () => {
+    setTotpBusy(true);
+    try {
+      await apiClient.post('/users/me/2fa/cancel');
+      setTotpSetup(null);
+      setTotpCode('');
+    } catch (err) {
+      toast(extractApiError(err, 'Could not cancel 2FA setup'), { variant: 'error' });
+    } finally {
+      setTotpBusy(false);
+    }
+  };
+
   const handleDisable2FA = async (e: React.FormEvent) => {
     e.preventDefault();
     setTotpBusy(true);
     try {
-      await apiClient.post('/users/me/2fa/disable', { code: disableCode.trim() });
+      await apiClient.post('/users/me/2fa/disable', {
+        currentPassword: user?.hasPassword ? disablePassword : undefined,
+        code: disableCode.trim(),
+      });
       toast('Two-factor authentication disabled', { variant: 'info' });
+      setDisablePassword('');
       setDisableCode('');
       await refreshUser();
     } catch (err) {
-      toast(extractApiError(err, 'Invalid 6-digit code'), { variant: 'error' });
+      toast(extractApiError(err, 'Invalid password or 6-digit code'), { variant: 'error' });
     } finally {
       setTotpBusy(false);
     }
@@ -310,12 +328,26 @@ export const SecuritySettingsPage: React.FC = () => {
             {user?.twoFactorEnabled ? (
               <form onSubmit={handleDisable2FA} className="space-y-3">
                 <p className="text-sm text-slate-600">
-                  Two-factor authentication is protecting your account. To disable it, enter a valid
-                  6-digit code from your authenticator app.
+                  Two-factor authentication is protecting your account. To disable it, confirm your
+                  {user.hasPassword ? ' current password and ' : ' '}
+                  valid 6-digit authenticator code.
                 </p>
                 <div className="flex flex-wrap items-end gap-3">
+                  {user.hasPassword && (
+                    <div className="w-60">
+                      <Input
+                        id="disable-2fa-password"
+                        label="Current Password"
+                        type="password"
+                        required
+                        value={disablePassword}
+                        onChange={(e) => setDisablePassword(e.target.value)}
+                      />
+                    </div>
+                  )}
                   <div className="w-48">
                     <Input
+                      id="disable-2fa-code"
                       label="6-Digit Code"
                       inputMode="numeric"
                       maxLength={6}
@@ -362,7 +394,7 @@ export const SecuritySettingsPage: React.FC = () => {
                   <Button type="submit" variant="accent" loading={totpBusy}>
                     Activate 2FA
                   </Button>
-                  <Button type="button" variant="outline" onClick={() => setTotpSetup(null)}>
+                  <Button type="button" variant="outline" disabled={totpBusy} onClick={handleCancel2FASetup}>
                     Cancel
                   </Button>
                 </form>

@@ -1,7 +1,10 @@
 package secure_vault.service;
 
+import jakarta.persistence.LockTimeoutException;
+import jakarta.persistence.PessimisticLockException;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -11,17 +14,21 @@ import secure_vault.entity.ActivityAction;
 import secure_vault.entity.User;
 import secure_vault.entity.WebAuthnCredential;
 import secure_vault.exception.BadRequestException;
+import secure_vault.exception.ConflictException;
 import secure_vault.exception.ResourceNotFoundException;
 import secure_vault.repository.RefreshTokenRepository;
 import secure_vault.repository.UserRepository;
 import secure_vault.repository.WebAuthnCredentialRepository;
 import secure_vault.util.TotpUtil;
 
+import java.time.Instant;
 import java.util.List;
 
 @Service
 @RequiredArgsConstructor
 public class UserService {
+
+    private static final long PENDING_TOTP_TTL_SECONDS = 600;
 
     private final UserRepository userRepository;
     private final RefreshTokenRepository refreshTokenRepository;
@@ -63,24 +70,48 @@ public class UserService {
     }
 
     @Transactional
-    public AuthDtos.TwoFactorSetupResponse setupTwoFactor(Long userId) {
-        User user = getUserOrThrow(userId);
-        String secret = TotpUtil.generateSecret();
-        user.setTwoFactorSecret(secret);
+    public AuthDtos.TwoFactorSetupResponse setupTwoFactor(Long userId, AuthDtos.TwoFactorSetupRequest req) {
+        User user = getUserForUpdateOrThrow(userId);
+        if (user.isTwoFactorEnabled()) {
+            verifyActiveTwoFactorReauth(
+                    user,
+                    req != null ? req.currentPassword() : null,
+                    req != null ? req.currentCode() : null
+            );
+        }
+
+        String pendingSecret = TotpUtil.generateSecret();
+        user.setTwoFactorPendingSecret(pendingSecret);
+        user.setTwoFactorPendingExpiresAt(Instant.now().plusSeconds(PENDING_TOTP_TTL_SECONDS));
         userRepository.save(user);
-        String uri = TotpUtil.buildOtpAuthUri("Locksyra", user.getEmail(), secret);
-        return new AuthDtos.TwoFactorSetupResponse(secret, uri);
+        String uri = TotpUtil.buildOtpAuthUri("Locksyra", user.getEmail(), pendingSecret);
+        return new AuthDtos.TwoFactorSetupResponse(pendingSecret, uri);
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = BadRequestException.class)
     public AuthDtos.UserProfileResponse enableTwoFactor(Long userId, AuthDtos.TwoFactorCodeRequest req, HttpServletRequest httpReq) {
-        User user = getUserOrThrow(userId);
-        if (user.getTwoFactorSecret() == null) {
+        User user = getUserForUpdateOrThrow(userId);
+        String pendingSecret = user.getTwoFactorPendingSecret();
+        Instant pendingExpiresAt = user.getTwoFactorPendingExpiresAt();
+        if (pendingSecret == null || pendingSecret.isBlank()) {
+            if (pendingExpiresAt != null) {
+                user.setTwoFactorPendingExpiresAt(null);
+                userRepository.save(user);
+            }
             throw new BadRequestException("Please initialize two-factor setup first.");
         }
-        if (!TotpUtil.verifyCode(user.getTwoFactorSecret(), req.code())) {
+        if (pendingExpiresAt == null || Instant.now().isAfter(pendingExpiresAt)) {
+            user.setTwoFactorPendingSecret(null);
+            user.setTwoFactorPendingExpiresAt(null);
+            userRepository.save(user);
+            throw new BadRequestException("Two-factor setup has expired. Please start setup again.");
+        }
+        if (!TotpUtil.verifyCode(pendingSecret, req.code())) {
             throw new BadRequestException("Invalid 6-digit verification code.");
         }
+        user.setTwoFactorSecret(pendingSecret);
+        user.setTwoFactorPendingSecret(null);
+        user.setTwoFactorPendingExpiresAt(null);
         user.setTwoFactorEnabled(true);
         user = userRepository.save(user);
 
@@ -90,21 +121,43 @@ public class UserService {
     }
 
     @Transactional
-    public AuthDtos.UserProfileResponse disableTwoFactor(Long userId, AuthDtos.TwoFactorCodeRequest req, HttpServletRequest httpReq) {
-        User user = getUserOrThrow(userId);
+    public void cancelTwoFactorSetup(Long userId) {
+        User user = getUserForUpdateOrThrow(userId);
+        user.setTwoFactorPendingSecret(null);
+        user.setTwoFactorPendingExpiresAt(null);
+        userRepository.save(user);
+    }
+
+    @Transactional
+    public AuthDtos.UserProfileResponse disableTwoFactor(Long userId, AuthDtos.TwoFactorDisableRequest req, HttpServletRequest httpReq) {
+        User user = getUserForUpdateOrThrow(userId);
         if (!user.isTwoFactorEnabled() || user.getTwoFactorSecret() == null) {
             throw new BadRequestException("Two-factor authentication is not currently enabled.");
         }
-        if (!TotpUtil.verifyCode(user.getTwoFactorSecret(), req.code())) {
-            throw new BadRequestException("Invalid 6-digit verification code.");
-        }
+        verifyActiveTwoFactorReauth(user, req.currentPassword(), req.code());
+
         user.setTwoFactorEnabled(false);
         user.setTwoFactorSecret(null);
+        user.setTwoFactorPendingSecret(null);
+        user.setTwoFactorPendingExpiresAt(null);
         user = userRepository.save(user);
 
         activityLogService.log(user, ActivityAction.TWO_FACTOR_DISABLED, null, null, null,
                 "Disabled two-factor authentication", httpReq);
         return AuthService.toUserProfile(user);
+    }
+
+    private void verifyActiveTwoFactorReauth(User user, String currentPassword, String currentCode) {
+        if (user.getPasswordHash() != null && !user.getPasswordHash().isBlank()) {
+            if (currentPassword == null || currentPassword.isBlank()
+                    || !passwordEncoder.matches(currentPassword, user.getPasswordHash())) {
+                throw new BadRequestException("Current password is incorrect.");
+            }
+        }
+        if (user.getTwoFactorSecret() == null || currentCode == null
+                || !TotpUtil.verifyCode(user.getTwoFactorSecret(), currentCode)) {
+            throw new BadRequestException("Invalid 6-digit verification code.");
+        }
     }
 
     @Transactional(readOnly = true)
@@ -166,5 +219,14 @@ public class UserService {
     public User getUserOrThrow(Long userId) {
         return userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found."));
+    }
+
+    private User getUserForUpdateOrThrow(Long userId) {
+        try {
+            return userRepository.findByIdForUpdate(userId)
+                    .orElseThrow(() -> new ResourceNotFoundException("User not found."));
+        } catch (PessimisticLockingFailureException | LockTimeoutException | PessimisticLockException ex) {
+            throw new ConflictException("Another security update is already in progress. Please try again.");
+        }
     }
 }

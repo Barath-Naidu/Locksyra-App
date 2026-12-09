@@ -10,29 +10,37 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
+import secure_vault.dto.AuthDtos;
 import secure_vault.entity.Role;
 import secure_vault.entity.User;
 import secure_vault.exception.BadRequestException;
+import secure_vault.exception.ConflictException;
 import secure_vault.exception.StorageException;
 import secure_vault.exception.TooManyRequestsException;
 import secure_vault.repository.DocumentRepository;
 import secure_vault.repository.DocumentShareRepository;
 import secure_vault.repository.FolderRepository;
+import secure_vault.repository.RefreshTokenRepository;
 import secure_vault.repository.UserRepository;
+import secure_vault.repository.WebAuthnCredentialRepository;
 import secure_vault.security.JwtService;
 import secure_vault.security.RateLimitService;
 import secure_vault.service.ActivityLogService;
 import secure_vault.service.DocumentService;
 import secure_vault.service.EmailService;
+import secure_vault.service.UserService;
 import secure_vault.storage.S3StorageService;
 import secure_vault.storage.StorageService;
 import secure_vault.util.TotpUtil;
@@ -65,6 +73,8 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -394,5 +404,58 @@ class ServiceUnitTest {
         } finally {
             logger.detachAppender(appender);
         }
+    }
+
+    @Test
+    void userServiceAcquiresPessimisticWriteLockForAllTwoFactorTransitionsAndDoesNotFallback() {
+        UserRepository lockedUserRepo = mock(UserRepository.class);
+        RefreshTokenRepository refreshRepo = mock(RefreshTokenRepository.class);
+        WebAuthnCredentialRepository passkeyRepo = mock(WebAuthnCredentialRepository.class);
+        PasswordEncoder encoder = mock(PasswordEncoder.class);
+        ActivityLogService logService = mock(ActivityLogService.class);
+
+        UserService userService = new UserService(
+                lockedUserRepo,
+                refreshRepo,
+                passkeyRepo,
+                encoder,
+                logService
+        );
+
+        User user = User.builder()
+                .id(1L)
+                .email("lock@locksyra.app")
+                .fullName("Lock User")
+                .passwordHash("encoded-pw")
+                .role(Role.USER)
+                .emailVerified(true)
+                .build();
+
+        when(lockedUserRepo.findByIdForUpdate(1L)).thenReturn(Optional.of(user));
+        when(lockedUserRepo.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(encoder.matches("VaultPass123", "encoded-pw")).thenReturn(true);
+
+        var setupResp = userService.setupTwoFactor(1L, null);
+        String validCode = String.format("%06d", TotpUtil.generateCurrentCode(setupResp.secret()));
+        MockHttpServletRequest httpReq = new MockHttpServletRequest();
+
+        userService.enableTwoFactor(1L, new AuthDtos.TwoFactorCodeRequest(validCode), httpReq);
+        userService.cancelTwoFactorSetup(1L);
+        String disableCode = String.format("%06d", TotpUtil.generateCurrentCode(user.getTwoFactorSecret()));
+        userService.disableTwoFactor(1L, new AuthDtos.TwoFactorDisableRequest("VaultPass123", disableCode), httpReq);
+
+        verify(lockedUserRepo, times(4)).findByIdForUpdate(1L);
+        verify(lockedUserRepo, never()).findById(any());
+
+        when(lockedUserRepo.findByIdForUpdate(2L)).thenThrow(new CannotAcquireLockException("Lock timeout"));
+        assertThatThrownBy(() -> userService.setupTwoFactor(2L, null))
+                .isInstanceOf(ConflictException.class);
+        assertThatThrownBy(() -> userService.enableTwoFactor(2L, new AuthDtos.TwoFactorCodeRequest("123456"), httpReq))
+                .isInstanceOf(ConflictException.class);
+        assertThatThrownBy(() -> userService.cancelTwoFactorSetup(2L))
+                .isInstanceOf(ConflictException.class);
+        assertThatThrownBy(() -> userService.disableTwoFactor(2L, new AuthDtos.TwoFactorDisableRequest("VaultPass123", "123456"), httpReq))
+                .isInstanceOf(ConflictException.class);
+        verify(lockedUserRepo, never()).findById(2L);
     }
 }

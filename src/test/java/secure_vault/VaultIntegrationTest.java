@@ -430,4 +430,268 @@ class VaultIntegrationTest {
                 .andExpect(status().isTooManyRequests())
                 .andExpect(header().exists("Retry-After"));
     }
+
+    @Test
+    void totpEnrollmentUsesPendingSecretAndProtectsActiveSecretWithReauthentication() throws Exception {
+        String email = "totp_" + System.nanoTime() + "@locksyra.app";
+        MvcResult reg = mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "fullName", "Totp Guard",
+                                "email", email,
+                                "password", "VaultPass123"
+                        ))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String token = objectMapper.readTree(reg.getResponse().getContentAsString()).get("accessToken").asText();
+
+        // 1. Setup stores pending secret only without activating 2FA or setting active secret
+        MvcResult setup1 = mockMvc.perform(post("/api/users/me/2fa/setup")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn();
+        String pendingSecret1 = objectMapper.readTree(setup1.getResponse().getContentAsString()).get("secret").asText();
+
+        var afterSetup = userRepository.findByEmailIgnoreCase(email).orElseThrow();
+        assertThat(afterSetup.isTwoFactorEnabled()).isFalse();
+        assertThat(afterSetup.getTwoFactorSecret()).isNull();
+        assertThat(afterSetup.getTwoFactorPendingSecret()).isEqualTo(pendingSecret1);
+        assertThat(afterSetup.getTwoFactorPendingExpiresAt())
+                .isAfter(Instant.now().plusSeconds(540))
+                .isBeforeOrEqualTo(Instant.now().plusSeconds(660));
+
+        // 2. Invalid TOTP code cannot activate 2FA
+        String currentValid1 = String.format("%06d", TotpUtil.generateCurrentCode(pendingSecret1));
+        String wrongCode1 = "000000".equals(currentValid1) ? "111111" : "000000";
+        mockMvc.perform(post("/api/users/me/2fa/enable")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("code", wrongCode1))))
+                .andExpect(status().isBadRequest());
+
+        var afterBadEnable = userRepository.findByEmailIgnoreCase(email).orElseThrow();
+        assertThat(afterBadEnable.isTwoFactorEnabled()).isFalse();
+        assertThat(afterBadEnable.getTwoFactorSecret()).isNull();
+        assertThat(afterBadEnable.getTwoFactorPendingSecret()).isEqualTo(pendingSecret1);
+
+        // 3. Valid TOTP code activates 2FA, promotes pending secret, and clears pending secret
+        mockMvc.perform(post("/api/users/me/2fa/enable")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("code", currentValid1))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.twoFactorEnabled").value(true));
+
+        var afterEnable = userRepository.findByEmailIgnoreCase(email).orElseThrow();
+        assertThat(afterEnable.isTwoFactorEnabled()).isTrue();
+        assertThat(afterEnable.getTwoFactorSecret()).isEqualTo(pendingSecret1);
+        assertThat(afterEnable.getTwoFactorPendingSecret()).isNull();
+        assertThat(afterEnable.getTwoFactorPendingExpiresAt()).isNull();
+
+        // /api/users/me never exposes active secret
+        String meJson = mockMvc.perform(get("/api/users/me")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(meJson).doesNotContain(pendingSecret1);
+
+        // 4. Attempting setup while 2FA is active without re-authentication leaves active secret unchanged
+        mockMvc.perform(post("/api/users/me/2fa/setup")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isBadRequest());
+
+        // 5. Incorrect password cannot replace active secret
+        String validActiveCode = String.format("%06d", TotpUtil.generateCurrentCode(pendingSecret1));
+        mockMvc.perform(post("/api/users/me/2fa/setup")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "currentPassword", "WrongPass123",
+                                "currentCode", validActiveCode
+                        ))))
+                .andExpect(status().isBadRequest());
+
+        // 6. Incorrect current TOTP code cannot replace active secret
+        String wrongActiveCode = "000000".equals(validActiveCode) ? "111111" : "000000";
+        mockMvc.perform(post("/api/users/me/2fa/setup")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "currentPassword", "VaultPass123",
+                                "currentCode", wrongActiveCode
+                        ))))
+                .andExpect(status().isBadRequest());
+
+        var afterBlockedSetup = userRepository.findByEmailIgnoreCase(email).orElseThrow();
+        assertThat(afterBlockedSetup.getTwoFactorSecret()).isEqualTo(pendingSecret1);
+        assertThat(afterBlockedSetup.getTwoFactorPendingSecret()).isNull();
+
+        // 7. Re-enrollment with valid current password + current TOTP sets new pending secret without overwriting active secret yet
+        MvcResult setup2 = mockMvc.perform(post("/api/users/me/2fa/setup")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "currentPassword", "VaultPass123",
+                                "currentCode", validActiveCode
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        String pendingSecret2 = objectMapper.readTree(setup2.getResponse().getContentAsString()).get("secret").asText();
+        assertThat(pendingSecret2).isNotEqualTo(pendingSecret1);
+
+        var afterReenrollSetup = userRepository.findByEmailIgnoreCase(email).orElseThrow();
+        assertThat(afterReenrollSetup.getTwoFactorSecret()).isEqualTo(pendingSecret1);
+        assertThat(afterReenrollSetup.getTwoFactorPendingSecret()).isEqualTo(pendingSecret2);
+        assertThat(afterReenrollSetup.getTwoFactorPendingExpiresAt()).isAfter(Instant.now());
+
+        // Activate rotated secret and confirm pending is cleared
+        String newCode = String.format("%06d", TotpUtil.generateCurrentCode(pendingSecret2));
+        mockMvc.perform(post("/api/users/me/2fa/enable")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("code", newCode))))
+                .andExpect(status().isOk());
+
+        var afterReenrollEnable = userRepository.findByEmailIgnoreCase(email).orElseThrow();
+        assertThat(afterReenrollEnable.getTwoFactorSecret()).isEqualTo(pendingSecret2);
+        assertThat(afterReenrollEnable.getTwoFactorPendingSecret()).isNull();
+        assertThat(afterReenrollEnable.getTwoFactorPendingExpiresAt()).isNull();
+
+        // 8. Incorrect password or incorrect TOTP code cannot disable 2FA
+        String currentRotatedCode = String.format("%06d", TotpUtil.generateCurrentCode(pendingSecret2));
+        String wrongRotatedCode = "000000".equals(currentRotatedCode) ? "111111" : "000000";
+
+        mockMvc.perform(post("/api/users/me/2fa/disable")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "currentPassword", "WrongPass123",
+                                "code", currentRotatedCode
+                        ))))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(post("/api/users/me/2fa/disable")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "currentPassword", "VaultPass123",
+                                "code", wrongRotatedCode
+                        ))))
+                .andExpect(status().isBadRequest());
+
+        assertThat(userRepository.findByEmailIgnoreCase(email).orElseThrow().isTwoFactorEnabled()).isTrue();
+
+        // 9. Correct credentials disable 2FA and clear both active and pending secrets
+        mockMvc.perform(post("/api/users/me/2fa/disable")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "currentPassword", "VaultPass123",
+                                "code", currentRotatedCode
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.twoFactorEnabled").value(false));
+
+        var afterDisable = userRepository.findByEmailIgnoreCase(email).orElseThrow();
+        assertThat(afterDisable.isTwoFactorEnabled()).isFalse();
+        assertThat(afterDisable.getTwoFactorSecret()).isNull();
+        assertThat(afterDisable.getTwoFactorPendingSecret()).isNull();
+        assertThat(afterDisable.getTwoFactorPendingExpiresAt()).isNull();
+    }
+
+    @Test
+    void pendingTotpSecretExpiresAndCancelsSafely() throws Exception {
+        String email = "totp_expiry_" + System.nanoTime() + "@locksyra.app";
+        MvcResult reg = mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "fullName", "Totp Expiry",
+                                "email", email,
+                                "password", "VaultPass123"
+                        ))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String token = objectMapper.readTree(reg.getResponse().getContentAsString()).get("accessToken").asText();
+
+        // 1. Setup creates pending secret + expiry; cancel clears both
+        MvcResult cancelledSetup = mockMvc.perform(post("/api/users/me/2fa/setup")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn();
+        String cancelledSecret = objectMapper.readTree(cancelledSetup.getResponse().getContentAsString()).get("secret").asText();
+
+        mockMvc.perform(post("/api/users/me/2fa/cancel")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+
+        var afterCancel = userRepository.findByEmailIgnoreCase(email).orElseThrow();
+        assertThat(afterCancel.getTwoFactorPendingSecret()).isNull();
+        assertThat(afterCancel.getTwoFactorPendingExpiresAt()).isNull();
+        assertThat(afterCancel.isTwoFactorEnabled()).isFalse();
+
+        // Cancelled pending secret cannot activate 2FA
+        String cancelledCode = String.format("%06d", TotpUtil.generateCurrentCode(cancelledSecret));
+        mockMvc.perform(post("/api/users/me/2fa/enable")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("code", cancelledCode))))
+                .andExpect(status().isBadRequest());
+
+        // 2. Expired pending secret cannot activate even with a valid TOTP code, and is cleared in DB
+        MvcResult setupExpired = mockMvc.perform(post("/api/users/me/2fa/setup")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn();
+        String expiredPendingSecret = objectMapper.readTree(setupExpired.getResponse().getContentAsString()).get("secret").asText();
+
+        var userToExpire = userRepository.findByEmailIgnoreCase(email).orElseThrow();
+        userToExpire.setTwoFactorPendingExpiresAt(Instant.now().minusSeconds(5));
+        userRepository.saveAndFlush(userToExpire);
+
+        String expiredValidCode = String.format("%06d", TotpUtil.generateCurrentCode(expiredPendingSecret));
+        mockMvc.perform(post("/api/users/me/2fa/enable")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("code", expiredValidCode))))
+                .andExpect(status().isBadRequest());
+
+        var afterExpiredAttempt = userRepository.findByEmailIgnoreCase(email).orElseThrow();
+        assertThat(afterExpiredAttempt.isTwoFactorEnabled()).isFalse();
+        assertThat(afterExpiredAttempt.getTwoFactorSecret()).isNull();
+        assertThat(afterExpiredAttempt.getTwoFactorPendingSecret()).isNull();
+        assertThat(afterExpiredAttempt.getTwoFactorPendingExpiresAt()).isNull();
+
+        // 3. Re-activate fresh 2FA, begin re-enrollment, then cancel: active 2FA and active secret remain intact
+        MvcResult freshSetup = mockMvc.perform(post("/api/users/me/2fa/setup")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn();
+        String activeSecret = objectMapper.readTree(freshSetup.getResponse().getContentAsString()).get("secret").asText();
+        String freshCode = String.format("%06d", TotpUtil.generateCurrentCode(activeSecret));
+
+        mockMvc.perform(post("/api/users/me/2fa/enable")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("code", freshCode))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/users/me/2fa/setup")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "currentPassword", "VaultPass123",
+                                "currentCode", freshCode
+                        ))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/users/me/2fa/cancel")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+
+        var afterActiveCancel = userRepository.findByEmailIgnoreCase(email).orElseThrow();
+        assertThat(afterActiveCancel.isTwoFactorEnabled()).isTrue();
+        assertThat(afterActiveCancel.getTwoFactorSecret()).isEqualTo(activeSecret);
+        assertThat(afterActiveCancel.getTwoFactorPendingSecret()).isNull();
+        assertThat(afterActiveCancel.getTwoFactorPendingExpiresAt()).isNull();
+    }
 }
