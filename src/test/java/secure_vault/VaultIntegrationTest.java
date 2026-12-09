@@ -68,6 +68,9 @@ class VaultIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("UP"))
                 .andExpect(jsonPath("$.service").value("locksyra"));
+
+        mockMvc.perform(head("/api/health"))
+                .andExpect(status().isOk());
     }
 
     @Test

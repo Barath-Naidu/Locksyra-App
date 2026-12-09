@@ -18,6 +18,10 @@ spring:
     baseline-on-migrate: true
     connect-retries: 5
 
+  mvc:
+    servlet:
+      load-on-startup: 1
+
 server:
   address: 0.0.0.0
   port: ${PORT:10000}
