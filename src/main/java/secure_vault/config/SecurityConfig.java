@@ -36,8 +36,11 @@ public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
 
-    @Value("${app.cors.allowed-origins:http://localhost:5173}")
+    @Value("${app.cors.allowed-origins:}")
     private String allowedOrigins;
+
+    @Value("${app.frontend-url:http://localhost:5173}")
+    private String frontendUrl;
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
@@ -67,6 +70,7 @@ public class SecurityConfig {
                         })
                 )
                 .authorizeHttpRequests(auth -> auth
+                        .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/", "/api/health").permitAll()
                         .requestMatchers(HttpMethod.HEAD, "/", "/api/health").permitAll()
                         .requestMatchers(
@@ -103,13 +107,16 @@ public class SecurityConfig {
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration config = new CorsConfiguration();
-        List<String> origins = Arrays.stream(allowedOrigins.split(","))
-                .map(String::trim)
-                .filter(s -> !s.isEmpty())
-                .toList();
+        List<String> origins = parseOrigins(allowedOrigins);
+        if (origins.isEmpty()) {
+            origins = parseOrigins(frontendUrl);
+        }
+        if (origins.isEmpty()) {
+            origins = List.of("http://localhost:5173");
+        }
         config.setAllowedOrigins(origins);
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        config.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Requested-With"));
+        config.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Requested-With", "Accept"));
         config.setExposedHeaders(List.of("Content-Disposition", "Retry-After"));
         config.setAllowCredentials(true);
         config.setMaxAge(3600L);
@@ -117,5 +124,18 @@ public class SecurityConfig {
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", config);
         return source;
+    }
+
+    private static List<String> parseOrigins(String rawOrigins) {
+        if (rawOrigins == null || rawOrigins.isBlank()) {
+            return List.of();
+        }
+        return Arrays.stream(rawOrigins.split(","))
+                .map(String::trim)
+                .map(s -> s.replaceAll("^[\"']+|[\"']+$", ""))
+                .map(s -> s.replaceAll("/+$", ""))
+                .filter(s -> !s.isEmpty() && !"*".equals(s))
+                .distinct()
+                .toList();
     }
 }
